@@ -30,7 +30,9 @@ permissions: {}
 
 jobs:
   merge:
-    runs-on: self-hosted
+    # Public repos may not use the org's self-hosted runners (a fork PR would reach the VPS), so they run on
+    # GitHub-hosted ones. The github context is the caller's. Private repos stay self-hosted.
+    runs-on: ${{ github.event.repository.private && 'self-hosted' || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/create-github-app-token@v3.4.0
