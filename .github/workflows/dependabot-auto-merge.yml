@@ -10,6 +10,10 @@ name: Dependabot auto-merge (reusable)
 #     ("Bumps ...", "Updates ..."; release notes are ignored) keeps the same major; none parsable = skip
 #   - every current check finished green (newest run per check; this caller's own run and runs of deleted
 #     workflows ignored); no checks at all = skip
+#   - every workflow run on the head SHA finished green: a run that failed with no jobs, or waits for
+#     approval, adds no check (devex#72 was merged that way)
+#   - tests really ran: a successful job in a "CI"/"Test" workflow, where the repo has one, else any
+#     successful check; title checks, change detection and summary jobs do not count
 #   - the merge is pinned to the head SHA that was checked (--match-head-commit)
 # Merges as the ops4life-otto App; --admin only when GitHub reports the PR BLOCKED (the App is a bypass
 # actor for the code-owner review rule), after the checks above have passed.
@@ -89,6 +93,24 @@ jobs:
                   else .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) end)' <<<"$view")"
             if [ "$green" != true ]; then
               echo "#$pr skipped: checks pending, failed or none"; continue
+            fi
+            runs_green="$(gh api "repos/$REPO/actions/runs?head_sha=$sha&per_page=100" | jq --arg self "$SELF_WORKFLOW" --argjson live "$live" '
+              [.workflow_runs[] | select(.name != $self and (.name | IN($live[])))]
+              | group_by(.name) | map(max_by(.created_at))
+              | all(.status == "completed" and (.conclusion | IN("success", "neutral", "skipped")))')"
+            if [ "$runs_green" != true ]; then
+              echo "#$pr skipped: a workflow run on ${sha:0:7} is not green"; continue
+            fi
+            tested="$(jq --arg self "$SELF_WORKFLOW" --argjson live "$live" '
+              ($live | map(select(IN("CI", "Test", "Dependency CI", "brew test-bot")))) as $ci
+              | any(.statusCheckRollup[];
+                  .conclusion == "SUCCESS"
+                  and ((.name // "") | test("PR title|action-semantic|summary|-ok$|^(Detect )?changes$"; "i") | not)
+                  and (.workflowName // "") as $w
+                  | if ($ci | length) > 0 then $w | IN($ci[])
+                    else $w | IN($self, "Lint PR", "Cleanup caches", "Close Stale Pull Requests") | not end)' <<<"$view")"
+            if [ "$tested" != true ]; then
+              echo "#$pr skipped: no test check ran"; continue
             fi
             # GitHub computes mergeStateStatus lazily: the first read is often UNKNOWN, which hid BLOCKED
             # and left out --admin (claude4ops#29, 2026-11-26). Re-read until it settles.
